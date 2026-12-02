@@ -3,7 +3,7 @@
 **READ THIS FIRST when resuming a session.** Single source of truth for "what's the order of
 work right now?" Durable rules live in `CLAUDE.md`.
 
-*Last updated: 2026-10-12*
+*Last updated: 2026-12-02*
 
 ---
 
@@ -153,7 +153,9 @@ line is pure boilerplate.
 | Transferred repo to `techsilon-ops` | `eb2d721` |
 | Renamed to `supabase-keepalive` | `c5b8571` |
 | Onboard rav, hsnef-mp, prepmycase-mp (dev + prod); 12/12 OK | `6aa4919` |
-| Daily branded email report (Resend) | this commit |
+| Daily branded email report (Resend) | `8761f31` |
+| README rewritten in plain STE-style language, with setup summary | `43692b8` |
+| Onboard lexsilon (dev + prod); 14/14 OK | `7a19717` |
 
 ---
 
@@ -178,5 +180,8 @@ line is pure boilerplate.
   is the standing example). Verify with DNS or a real connection before believing a UI hint.
 - The user works across multiple machines and profiles; auto-memory does not sync. Anything
   worth keeping goes in these repo docs.
+- `gh secret set` must run in a real terminal window. Via Claude Code's `!` prefix it gets
+  no prompt and saves an empty secret (seen 2026-12-02). Tell the user to use a separate
+  window or the web UI.
 - Connection strings must never be pasted into chat. `npm run inspect` exists precisely so a
   bad one can be diagnosed without exposing the password — use it.

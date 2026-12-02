@@ -107,6 +107,10 @@ gh secret set SUPABASE_DB_URL_MY_PROJECT --repo techsilon-ops/supabase-keepalive
 
 Paste the connection string when the command asks for it.
 
+Run this command in a normal terminal window. If the command does not ask for the value,
+it saves an empty secret. This occurs in a shell that cannot ask for input, for example
+the `!` prefix in Claude Code.
+
 - Name the secret `SUPABASE_DB_URL_<PROJECT>`, in uppercase.
 - Do not put the connection string on the command line.
 - Do not pipe it.
