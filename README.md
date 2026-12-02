@@ -1,79 +1,121 @@
 # supabase-keepalive
 
-Scheduled **read / write / delete** keepalive for free-tier Supabase projects — one repo
-keeps *any number* of projects, across *any number* of Supabase accounts, from being
-auto-paused after 7 days of inactivity.
+This job stops free-tier Supabase projects from pausing.
 
-## Why
+Supabase pauses a free-tier project after 7 days without database activity. This job
+connects to each project every day and does a small write, read and delete. That activity
+resets the 7-day timer.
 
-Supabase pauses free-tier projects after ~7 days without activity. Activity is measured as
-database/API traffic — **a deploy does not count**, only real queries/connections. This job
-performs a genuine transaction cycle against each configured project every day, which
-resets the inactivity timer.
+One repo can keep any number of projects active. The projects can be in different Supabase
+accounts.
+
+## Summary — setup
+
+**Add a project:**
+
+1. Copy the project's **Transaction pooler** connection string from the Supabase dashboard.
+2. Add it as a GitHub secret named `SUPABASE_DB_URL_<PROJECT>`.
+3. Add one line for that secret to the `env:` block in `.github/workflows/keepalive.yml`.
+4. Add one entry for the project to `projects.json`.
+5. Run `npm run check`.
+6. Commit and push.
+7. Start a manual run and make sure that the project shows `OK`.
+
+Do the steps in this order. Each step is explained in [Add a project](#add-a-project).
+
+**Decisions — use these values:**
+
+| Decision | Recommendation | Reason |
+|---|---|---|
+| Schedule | Daily, `17 6 * * *` (06:17 UTC) | GitHub can delay or drop a scheduled run. Daily gives 6 spare days before a pause. |
+| Connection type | Transaction pooler, port 6543 | GitHub Actions has IPv4 only. The direct connection is IPv6 only. |
+| IPv4 add-on | Do not buy it | The pooler already works over IPv4. |
+| `sampleTables` | `[]` (empty) | The repo is public. Row counts appear in logs that anyone can read. |
+| Repo visibility | Public | Public repos get unlimited Actions minutes. The repo holds no secrets. |
+| Failure alerts | Set `HEALTHCHECK_PING_URL` | It is the only alert that works when GitHub does not start the job. |
+| Daily email | Set it up | It shows every project's status each day. It is optional. |
 
 ## How it works
 
-Per project, each run:
+For each project, each run does these steps:
 
-1. **Bootstraps** a dedicated `keepalive` schema + `keepalive.heartbeat` table
-   (`CREATE ... IF NOT EXISTS`) — never touches product data, never collides with app
-   migrations, works on any project regardless of its schema.
-2. **WRITE** — inserts a heartbeat row.
-3. **READ** — selects heartbeat count, plus optional row-counts from a few configured app
-   tables (guarded: a missing table is harmless).
-4. **DELETE** — prunes heartbeat rows older than 30 days (bounded table + rolling audit log).
+1. **Set up.** Create the `keepalive` schema and the `keepalive.heartbeat` table, if they do
+   not exist. The job never touches app data.
+2. **Write.** Insert one heartbeat row.
+3. **Read.** Count the heartbeat rows. Optionally, count the rows in the tables in
+   `sampleTables`.
+4. **Delete.** Delete heartbeat rows that are older than 30 days.
 
-Connection is direct Postgres over the **IPv4 pooler** string (`prepare:false` → transaction-pooler
-safe). GitHub Actions is IPv4-only; Supabase "direct" is IPv6-only, so the pooler string is required.
+A deploy does not reset the timer. Only database activity does.
 
-A failure in one project — bad credential, unparseable URL, unreachable host — is contained to
-that project. Every other project still gets pinged, and the run exits non-zero so the failure
-is visible.
+The job connects through the **Transaction pooler**. It uses `prepare: false`, which the
+pooler requires.
 
-## Onboard a new project or account
+If one project fails, the job still does the other projects. The run then fails, so that
+you can see the problem.
 
-Works for any Supabase project in any account — a Supabase account is **not** a GitHub
-account, so this one repo can keep alive projects from all of your accounts.
+## Add a project
 
-Three edits, **in this order**. The order matters: a project listed in `projects.json` with no
-matching secret counts as a *failure*, which fails the whole run.
+The order of the steps is important. If `projects.json` lists a project that has no secret,
+the run fails.
 
-### Step 1 — Get the project's IPv4 pooler connection string
+### Step 1 — Get the connection string
 
 1. Open the project in the [Supabase dashboard](https://supabase.com/dashboard).
-2. Click **Connect** (top bar).
-3. Connection method **Transaction pooler**, Type **URI**. It looks like:
+2. Click **Connect** in the top bar.
+3. Set **Connection method** to **Transaction pooler**.
+4. Set **Type** to **URI**.
+5. Copy the string. It looks like this:
    ```
    postgresql://postgres.<ref>:[YOUR-PASSWORD]@aws-<n>-<region>.pooler.supabase.com:6543/postgres
    ```
-   - ✅ Must contain `…pooler.supabase.com` — the **IPv4** path GitHub Actions needs.
-   - ❌ Not **Direct connection** (`db.<ref>.supabase.co`) — IPv6-only, fails in Actions.
-   - ⚠️ Ignore the *"Transaction pooler uses IPv6 by default"* banner and do **not** buy the
-     IPv4 add-on. It applies to the direct connection only. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ipv4-vs-ipv6--ignore-the-dashboard-banner).
-4. Replace `[YOUR-PASSWORD]` (brackets included) with the real database password, and
-   **percent-encode `#` `/` `?` `%` if the password contains them** — see
-   [the four characters](TROUBLESHOOTING.md#password-encoding--the-four-characters).
-   Every other character is safe as-is.
-5. Verify before going further:
-   ```powershell
-   # put it in .env.local first (gitignored)
-   node --env-file=.env.local inspect-url.mjs SUPABASE_DB_URL_MY_PROJECT   # structure
-   node --env-file=.env.local keepalive.mjs                                # real connection
+6. Replace `[YOUR-PASSWORD]` with the database password. Remove the brackets too.
+7. If the password contains `#`, `/`, `?` or `%`, percent-encode those characters. Do not
+   encode other characters. See [the four characters](TROUBLESHOOTING.md#password-encoding--the-four-characters).
+
+Check the string:
+
+- It must contain `pooler.supabase.com`.
+- It must not contain `db.<ref>.supabase.co`. That is the direct connection, and it fails
+  in GitHub Actions.
+
+The dashboard shows a banner that says the pooler uses IPv6. Ignore it. Do not buy the IPv4
+add-on. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ipv4-vs-ipv6--ignore-the-dashboard-banner).
+
+**Optional: test the string on your computer.**
+
+1. Copy `.env.example` to `.env.local`.
+2. Add the line `SUPABASE_DB_URL_MY_PROJECT=<connection string>` to `.env.local`.
+3. Check the structure. This does not show the password:
+   ```bash
+   npm run inspect SUPABASE_DB_URL_MY_PROJECT
    ```
+4. Test a real connection:
+   ```bash
+   npm run keepalive:local
+   ```
+
+Never commit `.env.local`.
 
 ### Step 2 — Add the secret
 
-```powershell
+Run this command:
+
+```bash
 gh secret set SUPABASE_DB_URL_MY_PROJECT --repo techsilon-ops/supabase-keepalive
 ```
 
-Paste at the prompt — the value never enters shell history and PowerShell cannot mangle a `$`
-in it. **Never pipe it or wrap it in double quotes.** Convention: `SUPABASE_DB_URL_<PROJECT>`,
-uppercase.
+Paste the connection string when the command asks for it.
 
-Or via the web UI: repo → **Settings → Secrets and variables → Actions → New repository secret**.
+- Name the secret `SUPABASE_DB_URL_<PROJECT>`, in uppercase.
+- Do not put the connection string on the command line.
+- Do not pipe it.
+- Do not put it in PowerShell double quotes. PowerShell changes the text after a `$`.
 
-### Step 3 — Pass the secret to the job
+You can also use the web page: **Settings → Secrets and variables → Actions → New
+repository secret**.
+
+### Step 3 — Give the secret to the job
 
 Add one line to the `env:` block of the *Ping all projects* step in
 `.github/workflows/keepalive.yml`:
@@ -82,12 +124,11 @@ Add one line to the `env:` block of the *Ping all projects* step in
 SUPABASE_DB_URL_MY_PROJECT: ${{ secrets.SUPABASE_DB_URL_MY_PROJECT }}
 ```
 
-> **Do not** replace these explicit lines with `SECRETS_JSON: ${{ toJSON(secrets) }}`. It makes
-> onboarding config-only, but GitHub's workflow scanner reads it as a possible exfiltration
-> pattern and silently blocks the run — no jobs, no logs, no email. That took the keepalive
-> down for three days. The comment in the workflow says the same thing; leave it there.
+Do not replace these lines with `SECRETS_JSON: ${{ toJSON(secrets) }}`. GitHub then blocks
+the run. No job starts, and no log or email is sent. This stopped the job for 3 days in
+September 2026.
 
-### Step 4 — Register it in `projects.json`
+### Step 4 — Add the project to `projects.json`
 
 ```json
 {
@@ -97,81 +138,143 @@ SUPABASE_DB_URL_MY_PROJECT: ${{ secrets.SUPABASE_DB_URL_MY_PROJECT }}
 }
 ```
 
-- **`label`** — any human name for logs (e.g. `sideproject-prod`).
-- **`envVar`** — must match the secret name from Step 2 exactly.
-- **`sampleTables`** — *optional*. Schema-qualified tables to also read a row-count from each
-  run (e.g. `"public.profiles"`). Leave `[]` if unsure — the heartbeat table's own
-  write/read/delete is enough to count as activity. Missing tables are harmless (guarded), and
-  names that aren't plain identifiers are rejected rather than executed.
-  **On a public repo these counts appear in world-readable Actions logs** — leave `[]` for
-  anything business-sensitive.
-- Optional: add `"enabled": false` to park a project without deleting its block.
+- **`label`** — the name that the logs and the email show. Example: `sideproject-prod`.
+- **`envVar`** — the secret name from Step 2. It must be an exact match.
+- **`sampleTables`** — keep it `[]`. To count rows in an app table, add its full name, for
+  example `"public.profiles"`. Anyone can read the counts in the logs.
+- **`enabled`** — optional. Set `"enabled": false` to stop pinging a project but keep its
+  entry.
 
-### Step 5 — Verify
+### Step 5 — Check, commit and push
 
-Push, then Actions tab → *supabase-keepalive* → **Run workflow**, or:
+1. Run the offline check:
+   ```bash
+   npm run check
+   ```
+2. Commit the changes.
+3. Get the latest bot commits:
+   ```bash
+   git pull --rebase origin main
+   ```
+4. Push.
 
-```bash
-gh workflow run keepalive.yml --repo techsilon-ops/supabase-keepalive
-```
+### Step 6 — Do a real run
 
-The log should show `OK my-project: wrote #… heartbeats=… …` and the run should conclude
-**success**.
+1. Start a run:
+   ```bash
+   gh workflow run keepalive.yml --repo techsilon-ops/supabase-keepalive
+   ```
+2. Wait for the run to end. Then look at the result:
+   ```bash
+   gh run list --repo techsilon-ops/supabase-keepalive --limit 1
+   ```
+3. Make sure that the result is `success`.
+4. Make sure that the log shows `OK my-project: wrote #…` for the new project.
+
+`npm run check` does not connect to the projects. Only a real run proves that a project
+works.
 
 ## Schedule
 
-`.github/workflows/keepalive.yml` runs daily (`cron: '17 6 * * *'`) + manual
-**Run workflow** button. Daily keeps a comfortable margin under the 7-day threshold even
-if a scheduled run is delayed or dropped. A tiny heartbeat commit each run keeps the repo
-active so GitHub never auto-disables the schedule (its 60-day-inactivity rule for public
-repos). That step runs `if: always()` — it must not be switched off by a failing ping.
+The job runs every day at 06:17 UTC (`cron: '17 6 * * *'`). You can also start it
+manually.
 
-**Public repo** is recommended (unlimited Actions minutes; private-repo minutes are drawn from
-an allowance shared across the whole org). The repo holds no secrets. Two rules:
+**Recommendation: keep the daily schedule.** GitHub often starts scheduled runs hours late,
+and sometimes it does not start them. A daily run leaves 6 spare days before a project
+pauses.
 
-- Triggers stay `schedule` + `workflow_dispatch` — **never** `pull_request`, so forked PRs
-  can't reach the secrets.
-- Actions logs are world-readable, so keep `sampleTables` empty for sensitive tables.
+GitHub turns off the schedule of a public repo that has no activity for 60 days. To prevent
+this, each run commits a small heartbeat file. That step has `if: always()`. Do not remove
+it. Without it, one bad connection string can turn off the schedule for all projects.
+
+**Public repo:** this repo is public. Public repos get unlimited Actions minutes. The repo
+holds no secrets. Two rules apply:
+
+- Use only the `schedule` and `workflow_dispatch` triggers. Never add `pull_request`. A pull
+  request from a fork could then get the secrets.
+- Keep `sampleTables` empty for business data. Anyone can read the logs.
+
+## Alerts
+
+There are three ways that a problem gets to you:
+
+1. **Failure issue.** If a run fails, the job opens a GitHub issue with the label
+   `keepalive-failure`. If the issue is already open, the job adds a comment. The next good
+   run closes the issue.
+2. **Dead man's switch.** After each good run, the job pings healthchecks.io. If no ping
+   arrives for about 30 hours, healthchecks.io sends an alert. This is the only alert that
+   works when GitHub does not start the job at all. The ping URL is in the
+   `HEALTHCHECK_PING_URL` secret. If the secret is not set, the log says so.
+3. **Daily email.** See the next section.
+
+Do not remove the first two. GitHub's own failure emails did not get attention during an
+18-day outage.
 
 ## Daily email
 
-After every run, a branded TechSilon email goes to `REPORT_EMAIL_TO`: on a normal day it
-says so plainly ("Normal day: nothing needs your attention"), lists every project with its
-heartbeat and the date it would pause if pings stopped ("Safe until"), and turns red with
-the error per project when something failed. It is additive: the failure issue and the dead
-man's switch still do the alerting, and a Resend outage never fails the run.
+After each run, the job sends one email to `REPORT_EMAIL_TO`. The email shows:
 
-Setup (one Resend API key per repo, sending access to `updates.techsilon.com`):
+- A one-line result. On a good day: "Normal day: nothing needs your attention".
+- Each project, its last heartbeat, and the date it would pause if pings stopped
+  ("Safe until").
+- The error for each failed project, in red.
 
-```
-gh secret set RESEND_API_KEY --repo techsilon-ops/supabase-keepalive          # paste at the prompt
-gh variable set REPORT_EMAIL_TO --repo techsilon-ops/supabase-keepalive --body "admin@techsilon.com"
-gh variable set REPORT_EMAIL_FROM --repo techsilon-ops/supabase-keepalive --body "Techsilon Keepalive <keepalive@updates.techsilon.com>"
-```
+The email is optional. If Resend fails, the run does not fail.
 
-Until all three exist the step logs "not configured" and skips. Preview the design locally
-with `npm run email:preview` (writes `test-results/email-preview/*.html`).
+To set it up:
+
+1. Add the Resend API key. Paste the key when the command asks for it:
+   ```bash
+   gh secret set RESEND_API_KEY --repo techsilon-ops/supabase-keepalive
+   ```
+2. Set the address that gets the email:
+   ```bash
+   gh variable set REPORT_EMAIL_TO --repo techsilon-ops/supabase-keepalive --body "admin@techsilon.com"
+   ```
+3. Set the sender:
+   ```bash
+   gh variable set REPORT_EMAIL_FROM --repo techsilon-ops/supabase-keepalive --body "Techsilon Keepalive <keepalive@updates.techsilon.com>"
+   ```
+
+The Resend key must be able to send from `updates.techsilon.com`. Until all three values
+exist, the step logs "not configured" and does nothing.
+
+To see the email design on your computer, run `npm run email:preview`. It writes HTML files
+to `test-results/email-preview/`.
 
 ## Test it
 
-- **Manually:** Actions tab → *supabase-keepalive* → **Run workflow**. Check the log for
-  `OK <project>: wrote #… heartbeats=… pruned=… samples=…`.
-- **Locally:** copy `.env.example` → `.env.local`, fill in the pooler URLs, then
-  `npm run keepalive:local`.
-- **Verify in Supabase:** `select * from keepalive.heartbeat order by ran_at desc limit 5;`
+- **In GitHub:** Actions tab → *supabase-keepalive* → **Run workflow**. The log must show
+  `OK <project>: wrote #… heartbeats=… pruned=… samples=…` for each project.
+- **On your computer:** copy `.env.example` to `.env.local`. Add the connection strings.
+  Run `npm run keepalive:local`.
+- **In Supabase:** run this query in the SQL editor:
+  ```sql
+  select * from keepalive.heartbeat order by ran_at desc limit 5;
+  ```
 
-## Working on this repo
+## Work on this repo
 
-- **[CLAUDE.md](CLAUDE.md)** — durable rules, architecture gotchas, definition of done.
-  Read it before changing anything; `npm run check` must pass before every commit.
-- **[tasks/NEXT_PRIORITIES.md](tasks/NEXT_PRIORITIES.md)** — current status and what's next.
+- **[CLAUDE.md](CLAUDE.md)** — rules, known problems, and when work is done. Read it before
+  you change anything. `npm run check` must pass before each commit.
+- **[tasks/NEXT_PRIORITIES.md](tasks/NEXT_PRIORITIES.md)** — current status and next work.
 
 ## When something breaks
 
-See **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** — symptom-to-cause table, the password
-encoding rules, the IPv4/IPv6 question, and the two ways this job has stopped silently.
+Read **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)**. It has:
+
+- A table of error messages, their causes and their fixes.
+- The password encoding rules.
+- The IPv4 and IPv6 facts.
+- The two ways that this job stopped without an alert, and how to find them.
 
 ## Registered projects
 
-See [`projects.json`](projects.json) — it is the single source of truth. Confirm the matching
-secrets exist with `gh secret list --repo techsilon-ops/supabase-keepalive`.
+[`projects.json`](projects.json) is the only list of projects. Do not copy the list into
+other files.
+
+To see which secrets exist:
+
+```bash
+gh secret list --repo techsilon-ops/supabase-keepalive
+```
