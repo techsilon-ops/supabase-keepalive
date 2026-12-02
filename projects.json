@@ -60,6 +60,16 @@
       "label": "prepmycase-mp-prod",
       "envVar": "SUPABASE_DB_URL_PREPMYCASE_MP_PROD",
       "sampleTables": []
+    },
+    {
+      "label": "lexsilon-dev",
+      "envVar": "SUPABASE_DB_URL_LEXSILON_DEV",
+      "sampleTables": []
+    },
+    {
+      "label": "lexsilon-prod",
+      "envVar": "SUPABASE_DB_URL_LEXSILON_PROD",
+      "sampleTables": []
     }
   ]
 }
